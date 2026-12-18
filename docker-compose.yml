@@ -1,0 +1,25 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:15
+    container_name: payguard-postgres
+    restart: always
+    environment:
+      POSTGRES_USER: payguarduser
+      POSTGRES_PASSWORD: payguardpass
+      POSTGRES_DB: payguard_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7
+    container_name: payguard-redis
+    restart: always
+    ports:
+      - "6379:6379"
+
+volumes:
+  pgdata:
