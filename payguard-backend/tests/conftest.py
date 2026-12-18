@@ -3,7 +3,7 @@ import os
 # Point the app at the TEST database and a separate Redis database
 # BEFORE the app is imported. load_dotenv() does not override variables
 # that are already set, so these win over your .env file.
-os.environ["DATABASE_URL"] = "postgresql://payguarduser:payguardpass@localhost:5432/payguard_test"
+os.environ["DATABASE_URL"] = "postgresql+psycopg2://payguarduser:payguardpass@localhost:5432/payguard_test"
 os.environ["REDIS_URL"] = "redis://localhost:6379/1"
 
 import pytest
