@@ -1,0 +1,1 @@
+![Tests](https://github.com/Dhruv-Panwar042/payguard/actions/workflows/tests.yml/badge.svg)

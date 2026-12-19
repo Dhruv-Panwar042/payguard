@@ -1,6 +1,9 @@
 import asyncio
+import json
 import uuid
 from datetime import datetime, timedelta
+from pathlib import Path
+
 from fastapi import FastAPI
 from pydantic import BaseModel
 import requests
@@ -9,9 +12,40 @@ app = FastAPI(title="Mock Payment Provider")
 
 PAYGUARD_WEBHOOK_URL = "http://127.0.0.1:8000/webhooks/provider"
 
-# The provider's own record of every charge it has handled.
-# Key: transaction_id. Lives in memory, so it resets when this server restarts.
-provider_records = {}
+# The provider's records are saved to this file, so they survive restarts.
+RECORDS_FILE = Path(__file__).resolve().parent.parent / "data" / "provider_records.json"
+
+
+def load_records() -> dict:
+    if not RECORDS_FILE.exists():
+        return {}
+    try:
+        raw = json.loads(RECORDS_FILE.read_text())
+    except (json.JSONDecodeError, OSError):
+        return {}
+    records = {}
+    for key, rec in raw.items():
+        rec["last_event_at"] = (
+            datetime.fromisoformat(rec["last_event_at"]) if rec["last_event_at"] else None
+        )
+        records[int(key)] = rec
+    return records
+
+
+def save_records():
+    RECORDS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    serializable = {
+        str(key): {
+            **rec,
+            "last_event_at": rec["last_event_at"].isoformat() if rec["last_event_at"] else None,
+        }
+        for key, rec in provider_records.items()
+    }
+    RECORDS_FILE.write_text(json.dumps(serializable, indent=2))
+
+
+# The provider's own record of every charge it has handled (key: transaction_id)
+provider_records = load_records()
 
 
 class ChargeRequest(BaseModel):
@@ -33,6 +67,7 @@ def update_record(transaction_id: int, status: str, event_timestamp: datetime):
         "status": status,
         "last_event_at": event_timestamp,
     }
+    save_records()
 
 
 async def send_webhook(event_id: str, transaction_id: int, status: str, delay: int = 0,
@@ -74,6 +109,7 @@ async def charge(request: ChargeRequest):
         "status": "processing",
         "last_event_at": None,
     }
+    save_records()
 
     asyncio.create_task(
         send_webhook(event_id, request.transaction_id, "succeeded", delay=base_delay, deliver=deliver)
@@ -107,6 +143,7 @@ async def charge_out_of_order_test(request: ChargeRequest):
         "status": "processing",
         "last_event_at": None,
     }
+    save_records()
 
     # The later-timestamped event arrives first, the earlier one arrives second
     asyncio.create_task(
@@ -127,6 +164,14 @@ async def charge_out_of_order_test(request: ChargeRequest):
 def get_records():
     """Lets PayGuard ask: what does the provider think happened to each charge?"""
     return list(provider_records.values())
+
+
+@app.post("/reset")
+def reset_records():
+    """Clears the provider's records, for starting a clean demo."""
+    provider_records.clear()
+    save_records()
+    return {"message": "Provider records cleared"}
 
 
 @app.get("/")
