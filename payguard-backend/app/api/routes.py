@@ -6,6 +6,7 @@ from app.schemas.schemas import TransactionCreateRequest, TransactionResponse, W
 from app.services.ledger_service import create_transaction, IdempotencyConflict
 from app.services.webhook_service import process_webhook
 from app.services.reconciliation_service import run_reconciliation
+from app.services.investigator_evidence import gather_evidence
 
 router = APIRouter()
 
@@ -37,6 +38,14 @@ def receive_webhook(payload: WebhookPayload, db: Session = Depends(get_db)):
 @router.get("/reconciliation/report")
 def reconciliation_report(db: Session = Depends(get_db)):
     return run_reconciliation(db)
+
+
+@router.get("/investigate/{transaction_id}/evidence")
+def investigation_evidence(transaction_id: int, db: Session = Depends(get_db)):
+    evidence = gather_evidence(db, transaction_id)
+    if "error" in evidence:
+        raise HTTPException(status_code=404, detail=evidence["error"])
+    return evidence
 
 
 @router.get("/")
