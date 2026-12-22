@@ -12,23 +12,127 @@ PayGuard is built around those cases. Each one is reproduced on purpose using a 
 
 ## Architecture
 
+### System overview
+
 ```mermaid
-flowchart LR
-    C[Client] -->|payments| B[payguard-backend :8000]
-    B <-->|fast idempotency check| R[(Redis)]
-    B <-->|ledger, events, transactions| P[(PostgreSQL)]
-    M[mock-provider :8001] -->|webhooks| B
-    B -->|"GET /records"| M
-    B -->|evidence for one transaction| G[Gemini API]
-    G -->|structured root cause| B
+flowchart TB
+    Client["Client / Swagger UI"]
+    Driver["Test driver<br/>(Swagger, evaluation script)"]
+
+    subgraph BACKEND["payguard-backend (FastAPI, port 8000)"]
+        Routes["API routes"]
+        Ledger["ledger_service<br/>idempotency + double-entry"]
+        Webhook["webhook_service<br/>dedup, ordering, reversal"]
+        Recon["reconciliation_service<br/>5 checks"]
+        Evidence["investigator_evidence<br/>gathers facts, no AI"]
+        Invest["investigator<br/>validated JSON output"]
+    end
+
+    subgraph STORE["Data stores"]
+        Redis[("Redis<br/>idempotency keys, 5 min TTL")]
+        PG[("PostgreSQL<br/>accounts, transactions,<br/>ledger_entries, webhook_events")]
+    end
+
+    subgraph PROVIDER["mock-provider (FastAPI, port 8001)"]
+        Charge["charge endpoints<br/>duplicate / delay / drop / reorder"]
+        Records[("provider_records.json")]
+    end
+
+    Gemini["Gemini API"]
+
+    Client -->|"POST /payments"| Routes
+    Routes --> Ledger
+    Ledger <-->|"fast duplicate check"| Redis
+    Ledger -->|"atomic write"| PG
+
+    Driver -->|"POST /charge"| Charge
+    Charge <--> Records
+    Charge -->|"webhooks"| Routes
+    Routes --> Webhook
+    Webhook -->|"row lock, unique event_id"| PG
+
+    Routes --> Recon
+    Recon --> PG
+    Recon -->|"GET /records"| Charge
+
+    Routes --> Evidence
+    Evidence --> PG
+    Evidence --> Recon
+    Evidence -->|"GET /records"| Charge
+    Evidence --> Invest
+    Invest <-->|"evidence in, structured root cause out"| Gemini
 ```
 
-Two separate programs talk over real HTTP, as a business and a payment company would:
+Two separate programs talk over real HTTP, as a business and a payment company would. PostgreSQL holds the permanent records. Redis only speeds up idempotency lookups, so losing Redis costs speed and never correctness.
 
-- **`payguard-backend`** (FastAPI, port 8000): payments, ledger, idempotency, webhook handling, reconciliation and the investigator.
-- **`mock-provider`** (FastAPI, port 8001): a stand-in for a payment company such as Stripe. It accepts charges, keeps its own records, and sends webhooks. It can duplicate, reorder or drop them on command.
+### Payment flow
 
-PostgreSQL holds the permanent records. Redis only speeds up idempotency lookups, so losing Redis costs speed and never correctness.
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as payguard-backend
+    participant R as Redis
+    participant P as PostgreSQL
+
+    C->>A: POST /payments (key, payer, payee, amount)
+    A->>A: fingerprint = hash(payer, payee, amount)
+    A->>R: look up key
+    Note over A,P: if Redis does not have it, look it up in PostgreSQL
+
+    alt key already known
+        A->>P: load the existing transaction
+        alt same fingerprint
+            A-->>C: 200, the original transaction
+        else different fingerprint
+            A-->>C: 409 Conflict
+        end
+    else new key
+        A->>P: INSERT transaction + debit + credit (one atomic commit)
+        alt unique constraint violated (another request won the race)
+            A->>P: roll back, load the winner's transaction
+            A-->>C: 200 winner's transaction (409 if the details differ)
+        else committed
+            A->>R: cache the key for 5 minutes
+            A-->>C: 200, the new transaction
+        end
+    end
+```
+
+### Webhook handling
+
+```mermaid
+flowchart TD
+    W["Webhook arrives<br/>event_id, transaction_id, status, event_timestamp"] --> L["Lock the transaction row<br/>(SELECT ... FOR UPDATE)"]
+    L --> E{"Transaction exists?"}
+    E -->|no| X["Return error"]
+    E -->|yes| I["Insert into webhook_events"]
+    I --> U{"event_id already stored?<br/>(unique constraint)"}
+    U -->|yes| D["Roll back, return duplicate_ignored"]
+    U -->|no| O{"Older than the last applied event?"}
+    O -->|yes| S["Keep the audit record, return stale_ignored"]
+    O -->|no| A["Update status and last_webhook_event_at"]
+    A --> F{"Status change"}
+    F -->|"to failed"| RV["Add reversing debit and credit"]
+    F -->|"failed to succeeded"| RS["Re-post the original entries"]
+    F -->|"anything else"| N["No ledger change"]
+    RV --> CM["Commit event log, status and ledger together"]
+    RS --> CM
+    N --> CM
+```
+
+### Investigator pipeline
+
+```mermaid
+flowchart LR
+    Req["POST /investigate/id"] --> G["Gather evidence<br/>ledger, webhook events,<br/>provider record,<br/>reconciliation findings,<br/>derived facts"]
+    G --> Pm["Build prompt<br/>rules + 10 allowed root causes<br/>+ evidence as JSON"]
+    Pm --> LLM["Gemini<br/>JSON schema enforced"]
+    LLM --> R{"Gemini response"}
+    R -->|"valid JSON"| Out["Root cause, confidence,<br/>evidence cited,<br/>recommended action"]
+    R -->|"429 or 503"| Rt["Wait and retry<br/>up to 4 attempts"]
+    Rt --> LLM
+    R -->|"any other failure,<br/>including invalid JSON"| Er["502 error"]
+```
 
 ## What it does
 
