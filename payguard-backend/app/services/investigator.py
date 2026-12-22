@@ -98,16 +98,19 @@ def investigate(evidence: dict) -> InvestigationResult:
     )
     prompt = "Evidence:\n" + json.dumps(evidence, indent=2, default=str)
 
-    for attempt in range(3):
+    for attempt in range(4):
         try:
             response = client.models.generate_content(model=model, contents=prompt, config=config)
             return InvestigationResult.model_validate_json(response.text)
         except Exception as e:
             message = str(e)
             rate_limited = "429" in message or "RESOURCE_EXHAUSTED" in message
-            if rate_limited and attempt < 2:
+            overloaded = "503" in message or "UNAVAILABLE" in message
+            if (rate_limited or overloaded) and attempt < 3:
                 time.sleep(5 * (attempt + 1))
                 continue
             if rate_limited:
                 raise InvestigatorError("Gemini rate limit reached. Try again shortly.", 429)
+            if overloaded:
+                raise InvestigatorError("Gemini is overloaded. Try again shortly.", 503)
             raise InvestigatorError(f"Investigation failed: {message}", 502)
