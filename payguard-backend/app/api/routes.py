@@ -8,6 +8,7 @@ from app.services.webhook_service import process_webhook
 from app.services.reconciliation_service import run_reconciliation
 from app.services.investigator_evidence import gather_evidence
 from app.services.investigator import investigate, InvestigatorError
+from app.services.dashboard_service import build_transaction_list
 
 router = APIRouter()
 
@@ -34,6 +35,11 @@ def receive_webhook(payload: WebhookPayload, db: Session = Depends(get_db)):
         db, payload.event_id, payload.transaction_id, payload.status, payload.event_timestamp
     )
     return result
+
+
+@router.get("/transactions")
+def list_transactions(db: Session = Depends(get_db)):
+    return build_transaction_list(db)
 
 
 @router.get("/reconciliation/report")

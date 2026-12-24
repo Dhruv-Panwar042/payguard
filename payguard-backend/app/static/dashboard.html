@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PayGuard Dashboard</title>
+<style>
+:root{--ink:#14181F;--muted:#5B6472;--line:#E6E9EF;--bg:#F6F7F9;--accent:#2F5BEA}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+.wrap{max-width:1240px;margin:0 auto;padding:24px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{margin:0;font-size:24px}
+.muted{color:var(--muted);font-size:14px}
+button{font-family:inherit;cursor:pointer}
+button:focus-visible{outline:3px solid #9DB4FF;outline-offset:2px}
+.primary{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:12px 16px;font-size:14px;font-weight:600}
+.primary:disabled{opacity:.55;cursor:default}
+.ghost{background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px 14px;font-size:13px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:20px 0}
+.stat{padding:16px;font-size:13px;color:var(--muted)}
+.stat .n{font-size:28px;font-weight:700;margin-top:4px;color:var(--ink)}
+.main{display:grid;grid-template-columns:1fr 380px;gap:24px;align-items:start}
+.head{padding:16px;font-size:16px;font-weight:600;border-bottom:1px solid var(--line)}
+.scroll{overflow:auto;max-height:640px}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-size:12px;font-weight:600;color:var(--muted);padding:10px 14px;background:#FAFBFC;border-bottom:1px solid var(--line);position:sticky;top:0}
+td{padding:10px 14px;font-size:14px;border-bottom:1px solid var(--line);vertical-align:middle}
+tbody tr{cursor:pointer}
+tbody tr.sel td{background:#EEF3FF}
+.key{display:inline-block;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
+.sub{font-size:12px;color:var(--muted);margin-top:2px}
+.idbtn{background:none;border:0;color:var(--accent);font-weight:600;font-size:14px;padding:0;text-decoration:underline}
+.b{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;line-height:18px}
+.ok{background:#DCF5E6;color:#0B5A2B}.bad{background:#FDE2E2;color:#8A1C1C}
+.warn{background:#FFF1D0;color:#7A4B00}.mute{background:#E8EBF0;color:#3B4350}
+.panel{padding:20px;display:flex;flex-direction:column;gap:16px}
+.title{font-size:16px;font-weight:600}
+.col{display:flex;flex-direction:column;gap:6px}
+.row{display:flex;justify-content:space-between;gap:8px;font-size:13px}
+.result{background:#F3F6FF;border:1px solid #D5E0FF;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.summary{font-size:14px;font-weight:600;line-height:20px}
+.explain{font-size:13px;line-height:19px}
+.evidence{font-size:12px;color:#3B4350;line-height:18px}
+.rec{font-size:13px;line-height:19px;border-top:1px solid #D5E0FF;padding-top:10px}
+.err{font-size:13px;color:#8A1C1C}
+.banner{background:#FFF1D0;color:#7A4B00;border-radius:8px;padding:10px 14px;margin-top:16px;font-size:14px}
+@media(max-width:900px){.main{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>PayGuard</h1>
+      <div class="muted">Payment reconciliation dashboard</div>
+    </div>
+    <div style="display:flex;gap:12px;align-items:center">
+      <span class="muted" id="updated"></span>
+      <button class="ghost" id="refresh" type="button">Refresh</button>
+    </div>
+  </header>
+
+  <div class="banner" id="banner" hidden></div>
+
+  <section class="stats">
+    <div class="card stat">Transactions<div class="n" id="sTotal">–</div></div>
+    <div class="card stat">Matched<div class="n" id="sMatched">–</div></div>
+    <div class="card stat">Needs attention<div class="n" id="sAttention">–</div></div>
+    <div class="card stat">In flight<div class="n" id="sFlight">–</div></div>
+  </section>
+
+  <section class="main">
+    <div class="card">
+      <div class="head">Transactions</div>
+      <div class="scroll">
+        <table>
+          <thead><tr>
+            <th scope="col">ID</th>
+            <th scope="col">Idempotency key</th>
+            <th scope="col">Amount</th>
+            <th scope="col">PayGuard</th>
+            <th scope="col">Provider</th>
+            <th scope="col">Reconciliation</th>
+          </tr></thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <aside class="card panel">
+      <div>
+        <div class="title" id="dTitle">Select a transaction</div>
+        <div class="muted" id="dSub"></div>
+      </div>
+      <div class="col" id="dLedger"></div>
+      <button class="primary" id="investigate" type="button" disabled>Investigate</button>
+      <div id="dResult"></div>
+    </aside>
+  </section>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+function money(v) { return "$" + Number(v).toFixed(2); }
+function label(v) {
+  if (!v) return "–";
+  const t = String(v).replace(/_/g, " ");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+function badge(text, kind) { return el("span", "b " + kind, text); }
+function line(left, right) {
+  const r = el("div", "row");
+  r.appendChild(el("span", "muted", left));
+  r.appendChild(el("strong", null, right));
+  return r;
+}
+
+const STATUS_KIND = { succeeded: "ok", completed: "warn", failed: "mute", processing: "warn" };
+const RECON_LABEL = {
+  matched: "Matched", in_flight: "In flight", status_mismatch: "Status mismatch",
+  amount_mismatch: "Amount mismatch", missing_at_provider: "Not at provider",
+  missing_in_payguard: "Not in PayGuard", ledger_imbalance: "Ledger imbalance",
+  provider_unreachable: "Provider unreachable"
+};
+function reconKind(v) { return v === "matched" ? "ok" : v === "in_flight" ? "mute" : "bad"; }
+
+let rows = [];
+let selectedId = null;
+const investigations = {};
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  let body = null;
+  try { body = await response.json(); } catch (e) { /* not JSON */ }
+  if (!response.ok) {
+    const detail = body && body.detail ? body.detail : "HTTP " + response.status;
+    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
+  return body;
+}
+
+function showBanner(message) {
+  const banner = $("banner");
+  banner.textContent = message;
+  banner.hidden = false;
+}
+
+function renderStats(data) {
+  $("sTotal").textContent = data.summary.total;
+  $("sMatched").textContent = data.summary.matched;
+  $("sAttention").textContent = data.summary.needs_attention;
+  $("sFlight").textContent = data.summary.in_flight;
+}
+
+function renderTable() {
+  const body = $("tbody");
+  clear(body);
+  rows.forEach((r) => {
+    const tr = el("tr", r.id === selectedId ? "sel" : "");
+    tr.addEventListener("click", () => selectRow(r.id));
+
+    const idCell = el("td");
+    const btn = el("button", "idbtn", String(r.id));
+    btn.type = "button";
+    idCell.appendChild(btn);
+    tr.appendChild(idCell);
+
+    const keyCell = el("td");
+    const key = el("span", "key", r.idempotency_key);
+    key.title = r.idempotency_key;
+    keyCell.appendChild(key);
+    tr.appendChild(keyCell);
+
+    const amount = el("td", null, money(r.amount));
+    if (r.provider_amount !== null && Number(r.provider_amount) !== Number(r.amount)) {
+      amount.appendChild(el("div", "sub", "provider: " + money(r.provider_amount)));
+    }
+    tr.appendChild(amount);
+
+    const c4 = el("td");
+    c4.appendChild(badge(label(r.status), STATUS_KIND[r.status] || "mute"));
+    tr.appendChild(c4);
+
+    const c5 = el("td");
+    c5.appendChild(badge(label(r.provider_status), STATUS_KIND[r.provider_status] || "mute"));
+    tr.appendChild(c5);
+
+    const c6 = el("td");
+    c6.appendChild(badge(RECON_LABEL[r.reconciliation] || label(r.reconciliation), reconKind(r.reconciliation)));
+    if (r.status === "failed" && r.ledger_entries > 2) c6.appendChild(el("div", "sub", "reversed"));
+    tr.appendChild(c6);
+
+    body.appendChild(tr);
+  });
+}
+
+function selectRow(id) {
+  selectedId = id;
+  renderTable();
+  const row = rows.find((r) => r.id === id);
+  if (!row) return;
+  $("dTitle").textContent = "Transaction #" + row.id;
+  $("dSub").textContent = row.idempotency_key + " · " + money(row.amount);
+  $("investigate").disabled = false;
+  clear($("dLedger"));
+  if (investigations[id]) renderInvestigation(investigations[id]); else clear($("dResult"));
+  loadEvidence(id);
+}
+
+async function loadEvidence(id) {
+  try {
+    const ev = await api("/investigate/" + id + "/evidence");
+    if (selectedId !== id) return;
+    const box = $("dLedger");
+    clear(box);
+    ev.ledger.forEach((e) => {
+      const debit = e.type === "debit";
+      box.appendChild(line((debit ? "Debit" : "Credit") + " · Account " + e.account_id,
+                           (debit ? "−" : "+") + money(e.amount)));
+    });
+    box.appendChild(line("Webhooks received", String(ev.facts.webhooks_received)));
+    box.appendChild(line("Provider status", ev.facts.provider_status ? label(ev.facts.provider_status) : "no record"));
+  } catch (e) {
+    if (selectedId === id) {
+      clear($("dLedger"));
+      $("dLedger").appendChild(el("div", "err", "Could not load details: " + e.message));
+    }
+  }
+}
+
+function renderInvestigation(inv) {
+  const out = $("dResult");
+  clear(out);
+  const card = el("div", "result");
+  const chips = el("div", "chips");
+  chips.appendChild(badge(inv.root_cause, inv.needs_attention ? "bad" : "ok"));
+  chips.appendChild(badge("confidence: " + inv.confidence, "mute"));
+  card.appendChild(chips);
+  card.appendChild(el("div", "summary", inv.summary));
+  card.appendChild(el("div", "explain", inv.explanation));
+  const evidence = el("div", "evidence");
+  inv.evidence_cited.forEach((item) => evidence.appendChild(el("div", null, item)));
+  card.appendChild(evidence);
+  const rec = el("div", "rec");
+  rec.appendChild(el("strong", null, "Recommended: "));
+  rec.appendChild(document.createTextNode(inv.recommended_action));
+  card.appendChild(rec);
+  out.appendChild(card);
+}
+
+async function runInvestigation() {
+  const id = selectedId;
+  if (id === null) return;
+  if (investigations[id]) { renderInvestigation(investigations[id]); return; }
+  const btn = $("investigate");
+  const out = $("dResult");
+  btn.disabled = true;
+  btn.textContent = "Investigating…";
+  clear(out);
+  out.appendChild(el("div", "muted", "Asking the investigator. This can take several seconds."));
+  try {
+    const data = await api("/investigate/" + id, { method: "POST" });
+    investigations[id] = data.investigation;
+    if (selectedId === id) renderInvestigation(data.investigation);
+  } catch (e) {
+    if (selectedId === id) {
+      clear(out);
+      out.appendChild(el("div", "err", "Investigation failed: " + e.message));
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Investigate";
+  }
+}
+
+async function loadList() {
+  $("banner").hidden = true;
+  try {
+    const data = await api("/transactions");
+    rows = data.transactions;
+    renderStats(data);
+    renderTable();
+    if (!data.provider_reachable) {
+      showBanner("The mock provider is not reachable, so provider columns are empty.");
+    }
+    if (selectedId === null && rows.length) {
+      const first = rows.find((r) => r.reconciliation !== "matched" && r.reconciliation !== "in_flight") || rows[0];
+      selectRow(first.id);
+    }
+    $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+  } catch (e) {
+    showBanner("Could not load transactions: " + e.message);
+  }
+}
+
+$("refresh").addEventListener("click", loadList);
+$("investigate").addEventListener("click", runInvestigation);
+loadList();
+</script>
+</body>
+</html>
