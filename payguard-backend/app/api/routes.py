@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.schemas.schemas import TransactionCreateRequest, TransactionResponse, WebhookPayload
+from app.security import require_admin
 from app.services.ledger_service import create_transaction, IdempotencyConflict
 from app.services.webhook_service import process_webhook
 from app.services.reconciliation_service import run_reconciliation
@@ -21,7 +22,7 @@ def get_db():
         db.close()
 
 
-@router.post("/payments", response_model=TransactionResponse)
+@router.post("/payments", response_model=TransactionResponse, dependencies=[Depends(require_admin)])
 def make_payment(request: TransactionCreateRequest, db: Session = Depends(get_db)):
     try:
         return create_transaction(db, request)
@@ -29,7 +30,7 @@ def make_payment(request: TransactionCreateRequest, db: Session = Depends(get_db
         raise HTTPException(status_code=409, detail=str(e))
 
 
-@router.post("/webhooks/provider")
+@router.post("/webhooks/provider", dependencies=[Depends(require_admin)])
 def receive_webhook(payload: WebhookPayload, db: Session = Depends(get_db)):
     result = process_webhook(
         db, payload.event_id, payload.transaction_id, payload.status, payload.event_timestamp

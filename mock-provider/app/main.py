@@ -1,19 +1,32 @@
 import asyncio
+import hmac
 import json
+import os
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 import requests
 
 app = FastAPI(title="Mock Payment Provider")
 
-PAYGUARD_WEBHOOK_URL = "http://127.0.0.1:8000/webhooks/provider"
+# Base address of PayGuard. Defaults to the local backend.
+PAYGUARD_URL = os.getenv("PAYGUARD_URL", "http://127.0.0.1:8000").rstrip("/")
+PAYGUARD_WEBHOOK_URL = PAYGUARD_URL + "/webhooks/provider"
 
 # The provider's records are saved to this file, so they survive restarts.
 RECORDS_FILE = Path(__file__).resolve().parent.parent / "data" / "provider_records.json"
+
+
+def require_admin(x_admin_token: str | None = Header(default=None)):
+    """Protect write endpoints when ADMIN_TOKEN is set. Allowed freely when it is not set."""
+    expected = os.getenv("ADMIN_TOKEN", "")
+    if not expected:
+        return
+    if not x_admin_token or not hmac.compare_digest(x_admin_token.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="Missing or invalid admin token")
 
 
 def load_records() -> dict:
@@ -90,13 +103,18 @@ async def send_webhook(event_id: str, transaction_id: int, status: str, delay: i
         "status": status,
         "event_timestamp": ts.isoformat(),
     }
+    # Send the shared secret so PayGuard's protected webhook endpoint accepts this call
+    headers = {}
+    token = os.getenv("ADMIN_TOKEN", "")
+    if token:
+        headers["X-Admin-Token"] = token
     try:
-        requests.post(PAYGUARD_WEBHOOK_URL, json=payload, timeout=5)
+        requests.post(PAYGUARD_WEBHOOK_URL, json=payload, headers=headers, timeout=5)
     except requests.exceptions.RequestException as e:
         print(f"Failed to send webhook: {e}")
 
 
-@app.post("/charge")
+@app.post("/charge", dependencies=[Depends(require_admin)])
 async def charge(request: ChargeRequest):
     event_id = str(uuid.uuid4())
     base_delay = request.simulate_delay_seconds if request.simulate_delay_seconds else 2
@@ -128,7 +146,7 @@ async def charge(request: ChargeRequest):
     }
 
 
-@app.post("/charge-out-of-order-test")
+@app.post("/charge-out-of-order-test", dependencies=[Depends(require_admin)])
 async def charge_out_of_order_test(request: ChargeRequest):
     event_id_1 = str(uuid.uuid4())
     event_id_2 = str(uuid.uuid4())
@@ -166,7 +184,7 @@ def get_records():
     return list(provider_records.values())
 
 
-@app.post("/reset")
+@app.post("/reset", dependencies=[Depends(require_admin)])
 def reset_records():
     """Clears the provider's records, for starting a clean demo."""
     provider_records.clear()

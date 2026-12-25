@@ -1,12 +1,18 @@
+import os
 from datetime import datetime
 from decimal import Decimal
 
 import requests
+from dotenv import load_dotenv
 from sqlalchemy.orm import Session
 
 from app.models.models import Transaction, EntryType
 
-PROVIDER_RECORDS_URL = "http://127.0.0.1:8001/records"
+load_dotenv()
+
+# Base address of the payment provider. Defaults to the local mock provider.
+PROVIDER_URL = os.getenv("PROVIDER_URL", "http://127.0.0.1:8001").rstrip("/")
+PROVIDER_RECORDS_URL = PROVIDER_URL + "/records"
 
 
 def run_reconciliation(db: Session) -> dict:
@@ -63,7 +69,7 @@ def run_reconciliation(db: Session) -> dict:
                 "detail": f"PayGuard says '{txn.status}' but the provider says '{record['status']}'",
             })
 
-                # Check 4: do the two sides agree on the amount?
+        # Check 4: do the two sides agree on the amount?
         # Compare against the ORIGINAL debit, since reversals add extra entries.
         original_debits = sorted(
             (e for e in txn.entries if e.entry_type == EntryType.DEBIT), key=lambda e: e.id

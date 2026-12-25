@@ -5,6 +5,7 @@ import os
 # that are already set, so these win over your .env file.
 os.environ["DATABASE_URL"] = "postgresql+psycopg2://payguarduser:payguardpass@localhost:5432/payguard_test"
 os.environ["REDIS_URL"] = "redis://localhost:6379/1"
+os.environ["ADMIN_TOKEN"] = ""  # tests run with the write endpoints open unless a test sets a token
 
 import pytest
 from fastapi.testclient import TestClient
