@@ -45,13 +45,14 @@ services:
   provider:
     build: ./mock-provider
     container_name: payguard-provider
+    depends_on:
+      postgres:
+        condition: service_healthy
     environment:
       PAYGUARD_URL: http://backend:8000
+      PROVIDER_DATABASE_URL: postgresql://payguarduser:payguardpass@postgres:5432/payguard_provider
     ports:
       - "8001:8001"
-    volumes:
-      - provider_data:/app/data
 
 volumes:
   pgdata:
-  provider_data:

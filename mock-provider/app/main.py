@@ -16,7 +16,7 @@ app = FastAPI(title="Mock Payment Provider")
 PAYGUARD_URL = os.getenv("PAYGUARD_URL", "http://127.0.0.1:8000").rstrip("/")
 PAYGUARD_WEBHOOK_URL = PAYGUARD_URL + "/webhooks/provider"
 
-# The provider's records are saved to this file, so they survive restarts.
+# File storage, used when PROVIDER_DATABASE_URL is not set (local development).
 RECORDS_FILE = Path(__file__).resolve().parent.parent / "data" / "provider_records.json"
 
 
@@ -29,7 +29,57 @@ def require_admin(x_admin_token: str | None = Header(default=None)):
         raise HTTPException(status_code=401, detail="Missing or invalid admin token")
 
 
+# ---------------------------------------------------------------- storage
+def _database_url():
+    url = os.getenv("PROVIDER_DATABASE_URL", "")
+    if not url:
+        return None
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg2://" + url[len(prefix):]
+    return url
+
+
+DB_URL = _database_url()
+engine = None
+if DB_URL:
+    # Imported only when a database is configured, so file mode needs no extra packages.
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine(DB_URL, pool_pre_ping=True)
+    with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE IF NOT EXISTS provider_records ("
+            "transaction_id INTEGER PRIMARY KEY, "
+            "amount DOUBLE PRECISION, "
+            "status TEXT NOT NULL, "
+            "last_event_at TIMESTAMP)"
+        ))
+
+UPSERT_SQL = (
+    "INSERT INTO provider_records (transaction_id, amount, status, last_event_at) "
+    "VALUES (:transaction_id, :amount, :status, :last_event_at) "
+    "ON CONFLICT (transaction_id) DO UPDATE SET "
+    "amount = EXCLUDED.amount, status = EXCLUDED.status, last_event_at = EXCLUDED.last_event_at"
+)
+
+
 def load_records() -> dict:
+    if engine is not None:
+        with engine.connect() as conn:
+            rows = conn.execute(text(
+                "SELECT transaction_id, amount, status, last_event_at FROM provider_records"
+            )).all()
+        return {
+            r.transaction_id: {
+                "transaction_id": r.transaction_id,
+                "amount": r.amount,
+                "status": r.status,
+                "last_event_at": r.last_event_at,
+            }
+            for r in rows
+        }
+
     if not RECORDS_FILE.exists():
         return {}
     try:
@@ -45,7 +95,7 @@ def load_records() -> dict:
     return records
 
 
-def save_records():
+def _save_file():
     RECORDS_FILE.parent.mkdir(parents=True, exist_ok=True)
     serializable = {
         str(key): {
@@ -57,10 +107,28 @@ def save_records():
     RECORDS_FILE.write_text(json.dumps(serializable, indent=2))
 
 
+def persist(record: dict):
+    """Save one record (database mode) or the whole set (file mode)."""
+    if engine is None:
+        _save_file()
+        return
+    with engine.begin() as conn:
+        conn.execute(text(UPSERT_SQL), record)
+
+
+def persist_clear():
+    if engine is None:
+        _save_file()
+        return
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM provider_records"))
+
+
 # The provider's own record of every charge it has handled (key: transaction_id)
 provider_records = load_records()
 
 
+# ------------------------------------------------------------ application
 class ChargeRequest(BaseModel):
     transaction_id: int
     amount: float
@@ -80,7 +148,7 @@ def update_record(transaction_id: int, status: str, event_timestamp: datetime):
         "status": status,
         "last_event_at": event_timestamp,
     }
-    save_records()
+    persist(provider_records[transaction_id])
 
 
 async def send_webhook(event_id: str, transaction_id: int, status: str, delay: int = 0,
@@ -127,7 +195,7 @@ async def charge(request: ChargeRequest):
         "status": "processing",
         "last_event_at": None,
     }
-    save_records()
+    persist(provider_records[request.transaction_id])
 
     asyncio.create_task(
         send_webhook(event_id, request.transaction_id, "succeeded", delay=base_delay, deliver=deliver)
@@ -161,7 +229,7 @@ async def charge_out_of_order_test(request: ChargeRequest):
         "status": "processing",
         "last_event_at": None,
     }
-    save_records()
+    persist(provider_records[request.transaction_id])
 
     # The later-timestamped event arrives first, the earlier one arrives second
     asyncio.create_task(
@@ -188,10 +256,13 @@ def get_records():
 def reset_records():
     """Clears the provider's records, for starting a clean demo."""
     provider_records.clear()
-    save_records()
+    persist_clear()
     return {"message": "Provider records cleared"}
 
 
 @app.get("/")
 def health_check():
-    return {"status": "Mock Payment Provider is running"}
+    return {
+        "status": "Mock Payment Provider is running",
+        "storage": "database" if engine is not None else "file",
+    }
