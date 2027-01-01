@@ -8,7 +8,8 @@ from app.services.ledger_service import create_transaction, IdempotencyConflict
 from app.services.webhook_service import process_webhook
 from app.services.reconciliation_service import run_reconciliation
 from app.services.investigator_evidence import gather_evidence
-from app.services.investigator import investigate, InvestigatorError
+from app.services.investigator import InvestigatorError
+from app.services.investigation_cache import investigate_cached
 from app.services.dashboard_service import build_transaction_list
 
 router = APIRouter()
@@ -62,12 +63,13 @@ def investigate_transaction(transaction_id: int, db: Session = Depends(get_db)):
     if "error" in evidence:
         raise HTTPException(status_code=404, detail=evidence["error"])
     try:
-        result = investigate(evidence)
+        result, cached = investigate_cached(db, transaction_id, evidence)
     except InvestigatorError as e:
         raise HTTPException(status_code=e.status_code, detail=str(e))
     return {
         "transaction_id": transaction_id,
-        "investigation": result.model_dump(mode="json"),
+        "investigation": result,
+        "cached": cached,
     }
 
 

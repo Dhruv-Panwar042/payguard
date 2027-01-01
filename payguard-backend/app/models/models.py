@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, ForeignKey, DateTime, Numeric, Enum
+from sqlalchemy import Column, Integer, String, ForeignKey, DateTime, Numeric, Enum, JSON, UniqueConstraint
 from sqlalchemy.orm import declarative_base, relationship
 from datetime import datetime
 import enum
@@ -58,3 +58,15 @@ class WebhookEvent(Base):
     transaction_id = Column(Integer, ForeignKey("transactions.id"), nullable=False)
     status = Column(String, nullable=False)
     received_at = Column(DateTime, default=datetime.utcnow)
+
+
+class Investigation(Base):
+    """A stored investigator answer, valid for one exact state of one transaction."""
+    __tablename__ = "investigations"
+    __table_args__ = (UniqueConstraint("transaction_id", "evidence_hash"),)
+
+    id = Column(Integer, primary_key=True)
+    transaction_id = Column(Integer, ForeignKey("transactions.id"), nullable=False, index=True)
+    evidence_hash = Column(String, nullable=False)
+    result = Column(JSON, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)

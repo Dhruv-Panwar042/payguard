@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   postgres:
     image: postgres:15
@@ -13,6 +11,11 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payguarduser -d payguard_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   redis:
     image: redis:7
@@ -21,5 +24,34 @@ services:
     ports:
       - "6379:6379"
 
+  backend:
+    build: ./payguard-backend
+    container_name: payguard-backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    env_file:
+      - ./payguard-backend/.env
+    environment:
+      # Inside the compose network, services reach each other by name, not localhost
+      DATABASE_URL: postgresql://payguarduser:payguardpass@postgres:5432/payguard_db
+      REDIS_URL: redis://redis:6379
+      PROVIDER_URL: http://provider:8001
+    ports:
+      - "8000:8000"
+
+  provider:
+    build: ./mock-provider
+    container_name: payguard-provider
+    environment:
+      PAYGUARD_URL: http://backend:8000
+    ports:
+      - "8001:8001"
+    volumes:
+      - provider_data:/app/data
+
 volumes:
   pgdata:
+  provider_data:
